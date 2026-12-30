@@ -10,7 +10,7 @@ info:
   x-wire-profile: igsp-tsada-v1
 externalDocs:
   description: Signing, retries, reconciliation and migration
-  url: https://ivial98.github.io/igsp/integration-guide.html
+  url: https://tsadalabs.github.io/igsp/integration-guide.html
 servers:
   - url: https://provider.example.invalid
 security:

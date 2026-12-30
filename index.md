@@ -30,4 +30,4 @@ Download the standalone OpenAPI 3.1 contracts for the [platform]({{ "/spec/igsp-
 
 Select **`igsp-tsada-v1`** on both sides. The HTTP prefix stays **`/igsp/v1`**. The document's major version marks breaking changes from the original 1.0 draft. There is no automatic version negotiation. [Existing 1.0 integrations]({{ "/changelog.html" | relative_url }}#archive) can pin their original files.
 
-[MIT license](https://github.com/ivial98/igsp/blob/main/LICENSE) · [Source and validation tests](https://github.com/ivial98/igsp)
+[MIT license](https://github.com/TsadaLabs/igsp/blob/main/LICENSE) · [Source and validation tests](https://github.com/TsadaLabs/igsp)

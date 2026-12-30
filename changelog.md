@@ -32,6 +32,6 @@ The profile supports one stake and at most one final win or full refund. Multipl
 
 ## Archive
 
-**1.0.0 — October 2025.** The initial draft defined catalog discovery, sessions and four wallet actions. The [original guide](https://github.com/ivial98/igsp/blob/83493d13650773ead9235cd6cf08b69b73bd16c1/integration-guide.md), [provider YAML]({{ "/spec/v1/igsp-providers.yaml" | relative_url }}) and [platform YAML]({{ "/spec/v1/igsp-platforms.yaml" | relative_url }}) are retained for existing integrations.
+**1.0.0 — October 2025.** The initial draft defined catalog discovery, sessions and four wallet actions. The [original guide](https://github.com/TsadaLabs/igsp/blob/83493d13650773ead9235cd6cf08b69b73bd16c1/integration-guide.md), [provider YAML]({{ "/spec/v1/igsp-providers.yaml" | relative_url }}) and [platform YAML]({{ "/spec/v1/igsp-platforms.yaml" | relative_url }}) are retained for existing integrations.
 
 Known issues in the archived files include different base URLs in examples, a session game ID declared as `type: uuid`, and overlapping wallet response schemas. The new contracts use full paths, explicit string formats and disjoint response shapes. The archive preserves the original bytes.
