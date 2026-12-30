@@ -11,6 +11,19 @@ iGSP is an open protocol for connecting a casino platform to a remote game serve
 
 This draft documents the exchange implemented by [Tsada Casino](https://github.com/TsadaLabs/casino), an open-source casino platform, and [Tsada RGS](https://github.com/TsadaLabs/rgs), an open-source remote game server for slots and instant games. Their reference integration uses a sandbox wallet.
 
+## Reference implementations
+
+[![The casino requests games, launches and history. The RGS sends wallet operations through iGSP.](https://tsadalabs.com/igsp-architecture.svg)](https://tsadalabs.com/igsp?utm_source=igsp&utm_medium=referral&utm_campaign=igsp&utm_content=architecture)
+
+[Trace a sandbox round on TsadaLabs](https://tsadalabs.com/igsp?utm_source=igsp&utm_medium=referral&utm_campaign=igsp&utm_content=overview) to see the request and code on each side of a launch, stake and settlement.
+
+| Project | Product documentation | Sandbox integration |
+| --- | --- | --- |
+| [Tsada Casino](https://tsadalabs.com/products/open-source-casino) | [Platform guides](https://tsadalabs.com/docs/casino) | [Casino adapter](https://github.com/TsadaLabs/casino/blob/main/docs/igsp.md) |
+| [Tsada RGS](https://tsadalabs.com/products/open-source-rgs) | [Game server guides](https://tsadalabs.com/docs/rgs) | [RGS profile](https://github.com/TsadaLabs/rgs/blob/main/api/igsp.yaml) |
+
+[TsadaLabs](https://tsadalabs.com/) develops these two open-source implementations. Independent casinos and game providers can implement either side of the protocol.
+
 ## Choose your side
 
 | If you build | Implement | Call |

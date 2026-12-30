@@ -8,7 +8,9 @@ remote_theme: just-the-docs/just-the-docs@v0.6.1
 nav_order: 1
 search_enabled: true
 aux_links:
+  "TsadaLabs":
+    - "https://tsadalabs.com/igsp?utm_source=igsp&utm_medium=referral&utm_campaign=igsp&utm_content=navigation"
   "View on GitHub":
     - "https://github.com/TsadaLabs/igsp"
 
-exclude: [tests, makefile, Gemfile, Gemfile.lock, requirements-test.txt, .venv]
+exclude: [README.md, tests, makefile, Gemfile, Gemfile.lock, requirements-test.txt, .venv]

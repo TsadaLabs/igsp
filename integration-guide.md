@@ -9,6 +9,8 @@ nav_order: 2
 
 This guide specifies the request signing, validation and state transitions that accompany the two OpenAPI files. All examples use synthetic identifiers and game currency EUR.
 
+[Explore the interactive example](https://tsadalabs.com/igsp?utm_source=igsp&utm_medium=referral&utm_campaign=igsp&utm_content=guide) or go straight to the [Tsada Casino adapter](https://github.com/TsadaLabs/casino/blob/main/docs/igsp.md) and [Tsada RGS sandbox setup (Russian)](https://github.com/TsadaLabs/rgs/blob/main/docs/tsada-casino-integration.ru.md).
+
 ## 1. Agree on the connection
 
 Configure both peers for `igsp-tsada-v1`. Exchange the operator code, key ID, provider API origin, player origin, wallet URL, exact lobby return URL and optional embedding origin. Use TLS, verify the expected peer and disable automatic redirects for server requests. A change of path or authority changes the signed request.
