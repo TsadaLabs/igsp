@@ -1,579 +1,196 @@
 ---
-title: Integration Guide
+title: Integration guide
 nav_order: 2
 ---
 
+# Integration guide
 
+**iGSP 2.0.0-draft.1** · [Provider contract]({{ "/spec/igsp-providers.yaml" | relative_url }}) · [Platform contract]({{ "/spec/igsp-platforms.yaml" | relative_url }}) · [Migration from 1.0]({{ "/changelog.html" | relative_url }})
 
-# 🔐 1. Authentication and Request Signing
+This guide specifies the request signing, validation and state transitions that accompany the two OpenAPI files. All examples use synthetic identifiers and game currency EUR.
 
-In the **iGSP** standard, all communication between a **Game Provider** and a **Casino Platform** is secured through a shared secret mechanism based on **HMAC signatures**.  
-Both parties use the same key pair — issued by the provider — to sign and verify all requests in both directions.
+## 1. Agree on the connection
 
----
+Configure both peers for `igsp-tsada-v1`. Exchange the operator code, key ID, provider API origin, player origin, wallet URL, exact lobby return URL and optional embedding origin. Use TLS, verify the expected peer and disable automatic redirects for server requests. A change of path or authority changes the signed request.
 
-## 1.1 Key Issuance
+| Caller | Method and path | Purpose | Signing direction |
+| --- | --- | --- | --- |
+| Casino | `GET /igsp/v1/providers` | Read studios | launch |
+| Casino | `GET /igsp/v1/games` | Read games | launch |
+| Casino | `POST /igsp/v1/sessions` | Create a launch | launch |
+| RGS | `POST /igsp/v1/wallet` | Read balance or submit a transaction | wallet |
+| Casino | `GET /igsp/v1/rounds/{round_id}` | Reconcile one round | launch |
 
-The **Game Provider** generates a unique pair of API credentials for each connected **Casino Platform**:
+For the Tsada sandbox, use operator and key IDs matching `^[a-z][a-z0-9-]{1,39}$`. The operator name `local` is reserved. Provision two distinct keys of at least 64 bytes each through a secure channel. Configure tags `sandbox.<operator>.launch` and `sandbox.<operator>.wallet`. Wallet sessions require a test wallet enabled on both sides. Demo sessions never call the casino wallet.
 
-| Field | Example | Description |
-|--------|----------|-------------|
-| `api_key` | `gp_live_a14f22...` | Public identifier used in `Authorization` header |
-| `secret_key` | `91b2c7a4aadb48b62e...` | Shared secret used to compute and verify signatures |
+## 2. Sign each request
 
-The provider shares this pair securely with the platform (via admin portal or encrypted channel).  
-Both parties store the `secret_key` securely — it must **never** appear in logs, code repositories, or client-side applications.
+Use HTTP Message Signatures with label `rgs` and algorithm `hmac-sha256`. Send exactly one `X-Operator-ID`, `Signature-Input` and `Signature`. Use a message-signature library to construct the signature base from the original request. Cover these components in order.
 
-The **Casino Platform** shares its webhook URL with the **Game Provider**.
+| Request | Covered components |
+| --- | --- |
+| GET | `@method` `@authority` `@path` `@query` `x-operator-id` |
+| POST wallet | `@method` `@authority` `@path` `@query` `content-type` `content-digest` `x-operator-id` |
+| POST sessions | `@method` `@authority` `@path` `@query` `content-type` `content-digest` `x-operator-id` `idempotency-key` |
 
-### Example configuration
+- Include `keyid`, `alg`, the direction-specific `tag`, Unix timestamps `created` and `expires`, and a fresh random `nonce` of 16–128 characters. Use a positive validity interval of at most 30 seconds. Reject expired or stale requests.
+- Send GET without a body. For POST, send exactly `Content-Type: application/json` and a `Content-Digest` field of the form `sha-256=:<base64>:` over the transmitted UTF-8 bytes. Both command handlers limit the body to 8192 bytes. Avoid duplicate headers, duplicate JSON keys and unrecognized command fields.
+- Validate the operator, direction, signature and body digest before processing. Atomically claim the authenticated nonce for its tag and key ID across all replicas until expiry. Reject reuse.
+- Sign retries again with a new nonce. Preserve the command identity. The session endpoint uses `Idempotency-Key`. The wallet uses `transaction_id` in the body for writes and accepts neither a query string nor an idempotency header.
+- Keep keys, signatures, session bodies, launch URLs and replay tickets out of logs and analytics. Correlate records using non-secret references.
 
-```yaml
-integration:
-  api_key: "gp_live_a14f22..."
-  secret_key: "91b2c7a4aadb48b62e..."
-  provider_url: "api.provider.com/igsp/v1"
-  platform_hook_url: "api.casino.com/webhooks/igsp/v1"
-```
+## 3. Import the catalog
 
----
+Read studios first and then games. Begin with `GET /igsp/v1/providers?limit=50` and `GET /igsp/v1/games?limit=50`. Page size defaults to 50 and must be 1–200. Send each query parameter at most once. The [provider examples]({{ "/providers.html" | relative_url }}) include full studio and game records.
 
-## 1.2 Shared Signing Principle
+1. Treat each resource as its own snapshot. Require stable `meta.as_of`, unique IDs, `meta.returned` equal to the page size actually received, and `meta.has_more` consistent with a non-null `cursor.next`.
+2. Follow each opaque cursor with the same operator, resource, limit and `updated_after`. Stop when `next` is null. Discard incomplete scans. On HTTP 410 restart from the last committed boundary or take a full snapshot.
+3. Resolve every `provider_id` to an imported studio. Refresh studios on an unknown reference. Only commit the data and its timestamp after validating all pages and relationships.
+4. Full snapshots contain active records. Disable absent records only after a complete full snapshot. For incremental reads pass the previous `meta.as_of` as `updated_after`. Apply changes in `(updated_after, as_of]`, including `inactive` records. Preserve unmentioned records.
 
-- The **Casino Platform** uses this key pair when making API calls to the provider (e.g., `api.provider.com/igsp/v1/sessions`, `api.provider.com/igsp/v1/games`).
-- The **Game Provider** uses the same key pair when sending callbacks or wallet requests back to the platform (e.g., `api.casino.com/webhooks/igsp/v1`).
+Tsada RGS supports both modes. Tsada Casino currently imports full snapshots of up to 500 pages of 100 items per resource. It requires short codes for games, studios and categories, and accepts image URLs only from the configured API or player origin. Use `thumbnail` when no matching `images` variant exists.
 
-Each side verifies incoming requests by recalculating the HMAC signature with the shared `secret_key`.
+Before launch check that both records are active, the game allows the device and currency, and the country is outside `restricted_countries`. Apply the casino's own restrictions as well. Respect `has_demo`. Tsada RGS can advertise `tablet`, while the current casino launch interface accepts `desktop` and `mobile`. Use the intersection of supported devices.
 
-This ensures:
-- authenticity of the sender,  
-- integrity of the message body, and  
-- protection from replay or tampering attacks.
+A missing optional feature flag means unknown. The flags for jackpots, bonus buys and free spins describe game mechanics. They do not create separate wallet commands. The string `"0.96000000"` represents 96% theoretical RTP. Omit RTP when it varies across playable modes.
 
----
+## 4. Launch a session
 
-## 1.3 Required Headers
+Choose a unique `Idempotency-Key` per intentional launch, up to 256 UTF-8 bytes. Send it on the signed POST. The two request shapes are mutually exclusive.
 
-| Header | Description | Example |
-|--------|-------------|----------|
-| `Authorization` | Identifies the integration (contains `api_key`) | `Bearer gp_live_a14f22...` |
-| `X-Timestamp` | UTC timestamp of request generation (ISO-8601) | `2025-10-17T12:03:41Z` |
-| `X-Signature` | HMAC-SHA256 hash of the request body + timestamp | `7b9a3d2c7f1c9e4a4df2a8d1a` |
-
-
----
-
-## 1.4 Signature Generation
-
-The request signature is calculated using the following formula:
-
-```
-HMAC_SHA256(secret_key, raw_request_body + X-Timestamp)
-```
-
-Both sides must use the **exact JSON string** (without reformatting or spacing differences).
-
-### PHP example
-
-```php
-$body = json_encode($requestData, JSON_UNESCAPED_SLASHES);
-$timestamp = gmdate('Y-m-d\TH:i:s\Z');
-
-$signature = hash_hmac('sha256', $body . $timestamp, $secretKey);
-
-$headers = [
-    'Authorization: Bearer ' . $apiKey,
-    'X-Timestamp: ' . $timestamp,
-    'X-Signature: ' . $signature,
-];
-```
-
----
-
-## 1.5 Signature Verification (Receiving Side)
-
-When receiving a request, the system must:
-
-1. Extract headers: `X-Signature` and `X-Timestamp`.
-2. Rebuild the **raw request body** exactly as received.
-3. Recalculate the HMAC using the shared `secret_key`.
-4. Compare signatures using **constant-time** comparison (`hash_equals` in PHP).
-5. Reject if:
-   - timestamp difference > 5 minutes, or  
-   - signatures do not match.
-
-### PHP verification example
-
-```php
-$expected = hash_hmac('sha256', $body . $timestamp, $secretKey);
-
-if (!hash_equals($expected, $receivedSignature)) {
-    http_response_code(403);
-    echo json_encode(['error' => 'Invalid signature']);
-    exit;
-}
-```
-
----
-
-## 1.6 Example Exchange
-
-### ▶️ Casino Platform → Game Provider
-
-```http
-POST api.provider/igsp/v1/sessions HTTP/1.1
-Authorization: Bearer gp_live_a14f22...
-X-Timestamp: 2025-10-17T12:03:41Z
-X-Signature: 7b9a3d2c7f1c9e4a4df2a8d1a
-Content-Type: application/json
-
-{
-  "game_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "player_id": "player-912",
-  "player_name": "LuckyFox",
-  "currency": "EUR",
-  "session_id": "sess-20250101-0001",
-  "balance": 100.00,
-  "device": "desktop",
-  "return_url": "https://casino.example.com/lobby",
-  "language": "en",
-  "is_demo": false
-}
-```
-
-**Provider validation:**
-- recomputes HMAC using same secret  
-- ensures request not older than 5 minutes  
-- accepts or rejects based on signature
-- validates required session fields from the OpenAPI schema
-
-**Provider response:**
-
-```http
-HTTP/1.1 201 Created
-Content-Type: application/json
-
-{
-  "url": "https://games.provider.com/session/launch/abc123"
-}
-```
-
----
-
-### ◀️ Game Provider → Casino Platform
-
-```http
-POST api.platform.com/webhooks/igsp/v1 HTTP/1.1
-Authorization: Bearer gp_live_a14f22...
-X-Timestamp: 2025-10-17T12:03:45Z
-X-Signature: 13ac9f11c0d78fa...
-Content-Type: application/json
-
-{
-  "action": "balance",
-  "player_id": "player-912",
-  "currency": "EUR",
-  "session_id": "sess-20250101-0001"
-}
-```
-
-**Platform validation:**
-- uses the same secret key  
-- validates timestamp and HMAC  
-- checks the player session exists and returns the current balance snapshot
-
-**Platform response:**
-
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json
-
-{
-  "balance": 100.00
-}
-```
-
----
-
-## 1.7 Replay Attack Protection
-
-To avoid reusing valid signatures:
-
-- Validate `X-Timestamp` (±5-minute window).
-- Optionally, maintain audit logs.
-
----
-
-## 1.8 Summary
-
-| Concept | Description |
-|----------|--------------|
-| **Single Key Pair** | One `api_key` + `secret_key` shared between both parties |
-| **Bidirectional HMAC** | Same signature logic applies for both directions |
-| **Integrity** | Body + timestamp are always validated |
-| **Security** | Replay protection, constant-time comparison, timestamp validation |
-| **Simplicity** | Unified implementation reduces integration complexity |
-
----
-
-# 🎮 2. Provider and Game Import Pipeline
-
-The **iGSP Provider API** exposes everything you need to bootstrap and keep your casino catalog in sync. This chapter covers how to translate the OpenAPI contract (`spec/igsp-providers.yaml`) into a repeatable ETL that populates your platform database with provider and game metadata.
-
----
-
-## 2.1 Source Specification
-
-- The contract in `spec/igsp-providers.yaml` is the single source of truth for field names, formats, and cursor pagination semantics.  
-- Generate a typed client (e.g., with OpenAPI Generator) or load the schema to auto-build validators so responses fail fast when the provider deploys breaking changes.  
-- Reuse the HMAC credentials from Chapter 1: every import request must carry the same `Authorization`, `X-Timestamp`, and `X-Signature` headers.  
-- Both list endpoints accept `cursor`, `limit`, and `updated_after` query parameters so you can control page size and only fetch fresh changes.
-
----
-
-## 2.2 Provider Synchronisation (`GET /providers`)
-
-1. Call `GET api.provider.com/igsp/v1/providers` with the signed headers. Supply `updated_after` when you only need to ingest new or recently updated providers.  
-2. Iterate using the cursor contract: after each request, persist `response.cursor.next` and pass it back as the `cursor` query parameter until it becomes `null` or `meta.has_more` is `false`.  
-3. Upsert each provider by its canonical `id` (UUID). Recommended column mapping:
-   - `name`, `slug` -> provider identity.  
-   - `currencies[]`, `restricted_countries[]` -> regulate availability.  
-   - `images[]` -> store alongside CDN URLs for launcher use.  
-   - `min_age`, `min_kyc_level` -> enforce compliance at runtime.
-4. Keep the raw JSON for auditing; it accelerates investigations when field semantics evolve.
-
-Example response excerpt:
+**DemoSession**
 
 ```json
-{
-  "data": [
-    {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "name": "NetEnt",
-      "currencies": ["USD", "EUR"]
-    }
-  ],
-  "cursor": {
-    "next": "eyJvZmZzZXQiOiAiNDMifQ==",
-    "previous": null
-  },
-  "meta": {
-    "limit": 50,
-    "returned": 1,
-    "has_more": true
-  }
-}
+{"is_demo":true,"game_id":"orbit-spin","currency":"EUR","device":"mobile","language":"en","lobby_url":"https://platform.example.invalid/lobby"}
 ```
 
-> Tip: schedule a nightly full sync plus an hourly delta run (see §2.4) so new providers appear quickly, while periodic full loads heal historical discrepancies.
+The RGS supplies the demo balance. Omit player, country, session and wallet data. The casino still checks country restrictions before launching.
 
----
+**WalletSession**
 
-## 2.3 Game Catalogue Import (`GET /games`)
-
-1. Request `GET https://api.igsp.dev/v1/games` and paginate exactly like the provider endpoint: reuse the `cursor.next` token until exhausted. Include `updated_after` during incremental runs to limit payload size.  
-2. Use `id` as the immutable primary key in your `games` table; the `provider_id` column links to the provider record you inserted in §2.2.  
-3. Persist the following high-value attributes:
-   - `slug`, `name`, `status`, `weight`, `categories[]` → drive lobby filtering and ordering.  
-   - `rtp`, `bonus_rollover_coefficient` → expose to compliance teams and bonus engines.  
-   - Embedded `provider` / `integration` objects → denormalise for quick lookups or keep as separate tables if you prefer strict normalisation.  
-   - Lifecycle timestamps (`created_at`, `updated_at`, `deleted_at`) → power incremental updates and soft-delete handling.
-4. When `deleted_at` is non-null, mark the game as disabled in your platform so it cannot be launched.
-
-Example import snippet:
-
-```bash
-curl -s "https://api.igsp.dev/v1/games?limit=50&updated_after=${SINCE}" \
-  -H "Authorization: Bearer ${API_KEY}" \
-  -H "X-Timestamp: ${TIMESTAMP}" \
-  -H "X-Signature: ${SIGNATURE}" | jq '{first: .data[0], cursor: .cursor.next}'
+```json
+{"is_demo":false,"game_id":"orbit-spin","currency":"EUR","device":"desktop","language":"de","country":"DE","player_id":"player-7","session_id":"session-8","lobby_url":"https://platform.example.invalid/lobby"}
 ```
 
----
+The casino assigns the player and session references and determines country on the server. Keep the same binding for every wallet call. Register the exact HTTPS lobby URL before sending it. Tsada Casino always sends this field. An unregistered URL or a player without return navigation support can produce HTTP 403.
 
-## 2.4 Incremental Updates & Scheduling
+**Launch**
 
-- Track the maximum `updated_at` processed per entity type and pass it back as `updated_after` to minimise payload size.  
-- Persist the last seen `cursor.next` token; replay it after transient failures to resume where you left off.  
-- Wrap the import in an idempotent transaction per page: upsert rows, then commit so replays do not duplicate data.  
-- Alert when the API returns fewer records than expected (e.g., sudden drop in `meta.returned` with `has_more = false`) to catch surprise provider removals.
-
----
-
-## 2.5 Validation Checklist
-
-- **Schema drift**: Compare each response against the generated OpenAPI client models; reject unknown fields or type changes early.  
-- **Referential integrity**: enforce foreign keys between `games.provider_id` and `providers.id`.  
-- **Status parity**: ensure your platform reflects `status` and `deleted_at` flags inside 5 minutes to avoid launching blocked titles.  
-- **Observability**: log request IDs, timestamps, cursor tokens, and `meta.returned` to trace issues with upstream availability.
-
----
-
-# 🕹️ 3. Session Initiation & Game Launch
-
-With provider metadata synced and signatures in place, the final step is to create a gameplay session for the selected title. The `POST /sessions` endpoint provisions launch context and hands back the definitive URL the player should be redirected to.
-
----
-
-## 3.1 Launch Prerequisites
-
-- Make sure the game exists and is enabled in your catalogue (`GET /games`).  
-- Have a fresh player context ready: persistent `player_id`, wallet balance, language, and device preference.  
-- Reuse the HMAC headers from Chapter 1 so the provider can authenticate the request.  
-- Generate a platform-side `session_id` that is unique per launch attempt; reuse it if you need to retry the same session creation.
-
----
-
-## 3.2 Request Schema Highlights
-
-The request body mirrors the OpenAPI contract (`spec/igsp-providers.yaml#/paths/~1sessions/post/requestBody`):
-
-| Field | Required | Notes |
-|-------|----------|-------|
-| `game_id` | ✅ | UUID returned by `/games`; determines the title being launched. |
-| `player_id` | ✅ | Stable identifier used across wallet and compliance systems. |
-| `player_name` | ✅ | Nickname surfaced inside the game HUD; keep profanity filtered. |
-| `currency` | ✅ | ISO-4217 code; must match a value supported by the game/provider. |
-| `session_id` | ✅ | Platform-issued unique reference, useful for auditing and callbacks. |
-| `balance` | ✅ | Current player balance in the requested currency (float). |
-| `device` | ❌ | `desktop` or `mobile`; defaults to `mobile` if omitted. |
-| `return_url` | ❌ | Post-game redirect controlled by the platform. |
-| `language` | ❌ | Recommended ISO-639-1 code (`en`, `de`, …). |
-| `is_demo` | ❌ | Flag demo launches so the provider can bypass cashier hooks. |
-
----
-
-## 3.3 Building the Session Request
-
-Use the same header block as Chapter 1 and supply a JSON body that passes schema validation:
-
-```http
-POST https://api.provider.com/igsp/v1/sessions HTTP/1.1
-Authorization: Bearer gp_live_a14f22...
-X-Timestamp: 2025-10-17T12:03:41Z
-X-Signature: 7b9a3d2c7f1c9e4a4df2a8d1a
-Content-Type: application/json
-
-{
-  "game_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "player_id": "player-912",
-  "player_name": "LuckyFox",
-  "currency": "EUR",
-  "session_id": "sess-20250101-0001",
-  "balance": 100.00,
-  "device": "desktop",
-  "return_url": "https://casino.example.com/lobby",
-  "language": "en",
-  "is_demo": false
-}
+```json
+{"session_ref":"launch-12","url":"https://provider.example.invalid/launch/illustration","expires_in":60,"presentation":"redirect"}
 ```
 
-Provider-side validation includes HMAC verification, mandatory field checks, currency support, and business rules (e.g., minimum balance or restricted jurisdictions).
+On HTTP 201 retain the RGS `session_ref` separately from the casino `session_id`. Verify the configured API origin and the exact `/launch/<code>` path before opening. Send `Cache-Control: no-store` and `Referrer-Policy: no-referrer` on responses carrying launch URLs. For `iframe`, agree on permitted origins and embedding policy. Accept `igsp:close` only from the expected player origin and frame window. Closing the view leaves accepted stakes payable.
 
----
+A lost response permits a retry with the original key and parameters. Different parameters under that key conflict with HTTP 409. The code is single-use. Its lifetime starts at first issuance. Tsada RGS may repeat `expires_in: 60` on a retry even if some time has passed. Do not restart the timer. After expiry or redemption a deliberate new launch needs a fresh key.
 
-## 3.4 Handling the Provider Response
+## 5. Operate the wallet
 
-On success the provider returns `201 Created` with a single `url` property:
+Use one operator, player, session, game and game currency throughout a round. Preserve identifier spelling and case. Represent round IDs as strings from `"1"` through `"9223372036854775807"` without leading zeros. Use decimal strings with exactly two fractional digits and no exponent, sign or grouping. The maximum is `"9007199254.74"`. Amounts must be positive. A balance may be zero. Any wallet currency conversion and fractional accounting remain internal to the casino.
 
-```http
-HTTP/1.1 201 Created
-Content-Type: application/json
+**BalanceRequest**
 
-{
-  "url": "https://games.provider.com/session/launch/abc123"
-}
+```json
+{"action":"balance","player_id":"player-7","session_id":"session-8","game_id":"orbit-spin","currency":"EUR"}
 ```
 
-- Immediately record the launch URL against the platform session for troubleshooting.  
-- Redirect the player (HTTP 302 or client-side navigation) using this exact URL—do not attempt to alter query parameters.  
-- Consider short-lived caching so a quick retry does not reissue the `POST /sessions` call unnecessarily.
+**BalanceResponse**
 
----
-
-## 3.5 Failure Paths & Retries
-
-- **400 Bad Request**: schema violations, unsupported currency, or missing required fields. Inspect response details, fix, and retry with the same `session_id`.  
-- **401/403**: signature or credential issues—regenerate the timestamp/signature and confirm keys.  
-- **409 Conflict**: providers may reject duplicate `session_id` values if the previous launch has already progressed; generate a new ID.  
-- **5xx**: transient upstream issues; implement exponential backoff and surface telemetry so operations teams can intervene.
-
-Log every failure with the provider’s correlation headers (if present) and your `session_id` to speed up joint investigations.
-
----
-
-## 3.6 Post-Launch Responsibilities
-
-- Persist the session metadata (request + response) for reconciliation against later wallet callbacks.  
-- Monitor provider callbacks/webhooks tied to the `session_id` so wallet debits/credits map cleanly.  
-- Expire dormant sessions (no gameplay after a configurable timeout) and close the loop with the provider if required.
-
----
-
-# 💳 4. In-Session Wallet Hooks
-
-Once a player is live in a game session, the provider calls back into the platform to keep balances in sync. All wallet traffic flows through `POST /platforms/game-provider/hooks` and is distinguished by the `action` field. The platform must verify the HMAC signature (Chapter 1) and respond consistently so gameplay is uninterrupted.
-
-Game providers submit four action types:
-- `balance` — return the latest spendable balance for display in the game.
-- `bet` — debit the player for a stake, tip, or freespin consumption.
-- `win` — credit the player with a payout, jackpot, freespin result, or prize.
-- `refund` — reverse a previous bet when the round is voided or corrected.
-
-All payloads include the `player_id`, `currency`, and `session_id` you provided during session creation. Track `transaction_id` values to make each call idempotent.
-
----
-
-## 4.1 Endpoint Contract Recap
-
-- URL: `POST https://api.casino.com/webhooks/igsp/v1/platforms/game-provider/hooks` (adjust to your deployment).  
-- Headers: reuse `Authorization`, `X-Timestamp`, and `X-Signature`.  
-- `action` discriminator selects one of the JSON schemas defined in `spec/igsp-platforms.yaml`.  
-- Successful responses return HTTP 200 with:
-  - `balance` action → `BalanceResponse` containing the numeric `balance`.  
-  - `bet`, `win`, `refund` actions → `TransactionResponse` with `balance` (post-transaction) and a platform-issued `transaction_id`.
-
-Always respond within the provider’s timeout window (typically ≤2s); queue slow ledger work asynchronously if needed.
-
----
-
-## 4.2 Balance Lookup (`action = balance`)
-
-Used by the provider to render the current wallet value before taking further wagers.
-
-```http
-POST /platforms/game-provider/hooks HTTP/1.1
-Authorization: Bearer gp_live_a14f22...
-X-Timestamp: 2025-10-17T12:04:01Z
-X-Signature: 5ce6e5e2b9f9417c1a68b6cab70f7e2a
-Content-Type: application/json
-
-{
-  "action": "balance",
-  "player_id": "player-912",
-  "currency": "EUR",
-  "session_id": "sess-20250101-0001"
-}
+```json
+{"currency":"EUR","balance":"20.00"}
 ```
 
-**Platform response**
+**BetRequest**
 
-```http
-HTTP/1.1 200 OK
-Content-Type: application/json
-
-{
-  "balance": 97.50
-}
+```json
+{"action":"bet","type":"bet","round_id":"42","transaction_id":"stake-9","amount":"1.25","player_id":"player-7","session_id":"session-8","game_id":"orbit-spin","currency":"EUR"}
 ```
 
-Return the spendable balance after accounting for any funds reserved for open rounds. If the session is unknown or suspended, respond with an error payload (HTTP 400/409) so the provider can halt gameplay.
+**AppliedResponse**
 
----
-
-## 4.3 Bet Debit (`action = bet`)
-
-Debits a stake from the wallet. The `type` enum indicates whether it is a standard bet, tip, or freespin usage. Use `round_id` to group multi-part wagers and set `finished = true` when the round is closed.
-
-```http
-{
-  "action": "bet",
-  "player_id": "player-912",
-  "currency": "EUR",
-  "amount": 2.50,
-  "game_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "transaction_id": "bet-20250101-000045",
-  "session_id": "sess-20250101-0001",
-  "type": "bet",
-  "round_id": "round-18",
-  "finished": false
-}
+```json
+{"status":"applied","transaction_id":"stake-9","operator_transaction_id":"ledger-81","balance":"18.75","currency":"EUR"}
 ```
 
-**Platform response**
+Alternatively, if the stake cannot be funded, return HTTP 200 with a final refusal and no posting.
 
-```http
-{
-  "balance": 95.00,
-  "transaction_id": "plt-tx-845"
-}
+**RejectedResponse**
+
+```json
+{"status":"rejected","transaction_id":"stake-9","reason":"INSUFFICIENT_FUNDS"}
 ```
 
-Hold the funds atomically, ensure idempotency by checking `transaction_id`, and return the post-debit balance alongside your own ledger reference.
+### Choose one outcome for an applied bet
 
----
+For a win, send a new transaction with the original stake ID. In this example the resulting balance is `"22.25"`.
 
-## 4.4 Win Credit (`action = win`)
+**WinRequest**
 
-Credits a payout to the wallet. The `type` enum differentiates regular wins, jackpots, freespins, tournament rewards, and prizes. Use `round_id` to link the payout to the originating bet.
-
-```http
-{
-  "action": "win",
-  "player_id": "player-912",
-  "currency": "EUR",
-  "amount": 10.00,
-  "game_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "transaction_id": "win-20250101-000045",
-  "session_id": "sess-20250101-0001",
-  "type": "win",
-  "round_id": "round-18",
-  "finished": true
-}
+```json
+{"action":"win","type":"win","round_id":"42","transaction_id":"win-9","bet_transaction_id":"stake-9","amount":"3.50","player_id":"player-7","session_id":"session-8","game_id":"orbit-spin","currency":"EUR"}
 ```
 
-**Platform response**
+For a void round, instead return the exact stake once. Here the resulting balance is `"20.00"`. The refund type is `bet`.
 
-```http
-{
-  "balance": 105.00,
-  "transaction_id": "plt-tx-846"
-}
+**RefundRequest**
+
+```json
+{"action":"refund","type":"bet","round_id":"42","transaction_id":"void-9","bet_transaction_id":"stake-9","amount":"1.25","player_id":"player-7","session_id":"session-8","game_id":"orbit-spin","currency":"EUR"}
 ```
 
-Ensure the credited amount is available immediately for subsequent bets in the same session. Duplicate `transaction_id` calls must be treated as retries and return the same accounting outcome.
+For a loss, send no credit. The casino confirms closure through round history. A session expiry or pause must still allow valid settlement of previously accepted stakes. Enforce one bet per round, at most one terminal credit, distinct command IDs, matching bindings and a full refund amount.
 
----
+### Preserve the accounting outcome
 
-## 4.5 Bet Refund (`action = refund`)
+Process each write atomically. Scope the transaction ID to the operator. Check for an existing receipt before re-evaluating the current balance or session. Store the command and its applied or rejected receipt durably with the ledger effect. Replay the original receipt for identical input. Return HTTP 409 for a changed command under the same identity.
 
-Reverses a previously accepted bet when a round is voided or an error occurs. Reference the original stake via `bet_transaction_id` and match the `type` enum (bet, tip, freespin) to the corrected wager category.
+| RGS observation | Required handling |
+| --- | --- |
+| HTTP 200 with a valid applied receipt | Match the original transaction ID and currency. Record the casino reference and resulting balance. |
+| HTTP 200 with a valid rejected receipt | Record the refusal and reason. Do not assume a credit was settled. |
+| HTTP 400, 401, 403, 409 or 422 | Block the command for investigation. Do not automatically issue another transaction. |
+| Timeout, other HTTP failure, missing or malformed receipt, wrong ID or currency | Keep the outcome unknown. Reconcile or retry the same command with a fresh signature. Never assign a replacement ID to an uncertain write. |
 
-```http
-{
-  "action": "refund",
-  "player_id": "player-912",
-  "currency": "EUR",
-  "amount": 2.50,
-  "game_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "transaction_id": "refund-20250101-000045",
-  "session_id": "sess-20250101-0001",
-  "type": "bet",
-  "bet_transaction_id": "bet-20250101-000045",
-  "finished": true
-}
+The wallet may return an empty error body. Check HTTP status before attempting JSON decoding. Provider application errors can include `error`, `message` and `status`.
+
+## 6. Reconcile losses
+
+Read `GET /igsp/v1/rounds/42` with the launch direction credentials. The RGS returns only wallet rounds visible to this operator. For the loss branch of the previous example the response is as follows.
+
+**Round**
+
+```json
+{"round_id":"42","status":"CLOSED","transactions":[{"round_id":"42","transaction_id":"stake-9","operator_transaction_id":"ledger-81","action":"bet","amount":"1.25","currency":"EUR","status":"applied","created_at":"2026-12-01T09:00:00Z"}]}
 ```
 
-**Platform response**
+Mark an unpaid stake as lost only if the round ID matches, state is `CLOSED`, and there is exactly one transaction, the original applied bet with matching ID, amount and currency. Check again that no credit has closed it locally. The balance remains `"18.75"`. Reading history must never create a ledger entry.
 
-```http
-{
-  "balance": 107.50,
-  "transaction_id": "plt-tx-847"
-}
+Leave `OPEN`, `BET_PENDING`, `WIN_PENDING`, `REFUND_PENDING`, `HELD`, missing or inconsistent results unresolved. Reconcile `REJECTED` and `REFUNDED` against receipts. A temporary `replay_url` is optional once a result can be disclosed.
+
+## Acceptance checks
+
+Use a synthetic wallet. Run the following cases independently and verify both journals.
+
+| Test | Expected result |
+| --- | --- |
+| Import two pages, then withdraw one game | Stable snapshot while paging. The next delta marks the game inactive. |
+| Replay a signed request, then re-sign the same command | Reused nonce rejected. Fresh signature and same input yield the original receipt. |
+| Redeem a launch twice or retry after expiry | No second redemption or extra lifetime. |
+| Lose the response after debiting 1.25 from 20.00 | Retry yields the same ledger reference and 18.75. Exactly one debit. |
+| Change the amount on that retry | HTTP 409 and no new posting. |
+| Repeat an insufficient-funds refusal after topping up | Same rejected receipt. No debit for that ID. |
+| Deliver a win after launch expiry | One valid credit against the original stake. |
+| Submit a partial refund, then a valid full refund with a distinct ID | Reject the partial refund. Restore the stake once. |
+| Read missing, pending and finally closed loss history | Only the matching closed round closes the bet. No additional wallet posting. |
+
+### Check the specification locally
+
+Run the following from the iGSP repository to check both contracts, the JSON examples in this guide, and boundary cases.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-test.txt
+make test
 ```
 
-Mark the original bet as voided in your ledger to prevent duplicate refunds. If the referenced bet is unknown, return an error so the provider can flag the discrepancy.
-
----
-
-## 4.6 Error Handling & Monitoring
-
-- Return structured `ErrorResponse` bodies (HTTP 4xx/5xx) with stable error codes so providers can distinguish recoverable versus fatal issues.  
-- Log `transaction_id`, `player_id`, `session_id`, and `action` for each request to support reconciliation.  
-- Expose metrics (latency, failure rate) and alerts—wallet downtime directly impacts gameplay.  
-- If you cannot process the hook within SLA, respond with a retriable 5xx rather than timing out silently.
-
-By implementing these hooks, the platform guarantees that wallet balances stay authoritative while the provider focuses on real-time gameplay.
-
----
+With a local checkout of [Tsada RGS](https://github.com/TsadaLabs/rgs), run `make test RGS_SPEC=../open-rgs/api/igsp.yaml` using the path to its OpenAPI 3.0 profile. This also checks request and success examples in both directions. The runtime scenarios above require running peers.

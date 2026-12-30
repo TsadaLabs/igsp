@@ -1,28 +1,45 @@
 openapi: 3.1.0
 info:
-  title: iGSP Platform Hooks API
-  version: 1.0.0
+  title: iGSP — Platform API
+  version: 2.0.0-draft.1
+  license: {name: MIT}
   description: |
-    iGaming Standard Protocol — Platform integration endpoints, including game provider webhooks.
+    The RGS calls the casino wallet. The document version is independent of the deployed /igsp/v1 path.
+    Select igsp-tsada-v1 explicitly. Sign every request over TLS as specified
+    in the integration guide. Never retry a command on a different profile.
+  x-wire-profile: igsp-tsada-v1
+externalDocs:
+  description: Signing, retries, reconciliation and migration
+  url: https://ivial98.github.io/igsp/integration-guide.html
 servers:
-  - url: https://api.igsp.dev/platforms/v1
+  - url: https://platform.example.invalid
+security:
+  - Operator: []
+    SignatureInput: []
+    Signature: []
 paths:
-  /platforms/game-provider/hooks:
+  /igsp/v1/wallet:
     post:
-      summary: Handle game provider platform webhook callback
+      operationId: walletHook
+      summary: Read a balance or submit one wallet operation
       description: |
-        Accepts webhook callbacks from the game provider and performs balance queries, bet placement,
-        win settlements, refunds, or rollbacks depending on the supplied `action`.
+        Bind all commands to the original operator, player, session, game and currency.
+        Each round admits one bet followed by at most one win or full refund.
+        For a retry sign the same command again, preserving its transaction_id.
+        A repeated write returns the stored receipt even if the balance has changed.
+        A business rejection has HTTP status 200 and does not move funds.
+      parameters:
+        - {$ref: '#/components/parameters/Digest'}
       requestBody:
         required: true
         content:
           application/json:
             schema:
               oneOf:
-                - $ref: '#/components/schemas/BalanceRequest'
-                - $ref: '#/components/schemas/BetRequest'
-                - $ref: '#/components/schemas/WinRequest'
-                - $ref: '#/components/schemas/RefundRequest'
+                - {$ref: '#/components/schemas/BalanceRequest'}
+                - {$ref: '#/components/schemas/BetRequest'}
+                - {$ref: '#/components/schemas/WinRequest'}
+                - {$ref: '#/components/schemas/RefundRequest'}
               discriminator:
                 propertyName: action
                 mapping:
@@ -30,223 +47,182 @@ paths:
                   bet: '#/components/schemas/BetRequest'
                   win: '#/components/schemas/WinRequest'
                   refund: '#/components/schemas/RefundRequest'
+            examples:
+              balance:
+                value: {action: balance, player_id: player-7, session_id: session-8, game_id: orbit-spin, currency: EUR}
+              bet:
+                value: {action: bet, type: bet, transaction_id: stake-9, round_id: '42', amount: '1.25', player_id: player-7, session_id: session-8, game_id: orbit-spin, currency: EUR}
+              win:
+                summary: Alternative A — pay a win
+                value: {action: win, type: win, transaction_id: win-9, bet_transaction_id: stake-9, round_id: '42', amount: '3.50', player_id: player-7, session_id: session-8, game_id: orbit-spin, currency: EUR}
+              refund:
+                summary: Alternative B — return the full stake
+                value: {action: refund, type: bet, transaction_id: void-9, bet_transaction_id: stake-9, round_id: '42', amount: '1.25', player_id: player-7, session_id: session-8, game_id: orbit-spin, currency: EUR}
       responses:
         '200':
-          description: Hook processed successfully
+          description: A balance query returns BalanceResponse. A write returns exactly one applied or rejected receipt.
           content:
             application/json:
               schema:
                 oneOf:
-                  - $ref: '#/components/schemas/BalanceResponse'
-                  - $ref: '#/components/schemas/TransactionResponse'
-        '400':
-          description: Validation failed or action not supported
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Unexpected platform processing error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                  - {$ref: '#/components/schemas/BalanceResponse'}
+                  - {$ref: '#/components/schemas/AppliedResponse'}
+                  - {$ref: '#/components/schemas/RejectedResponse'}
+              examples:
+                balance:
+                  value: {currency: EUR, balance: '20.00'}
+                applied:
+                  value: {transaction_id: stake-9, operator_transaction_id: ledger-81, status: applied, balance: '18.75', currency: EUR}
+                rejected:
+                  value: {transaction_id: stake-9, status: rejected, reason: INSUFFICIENT_FUNDS}
+        '400': {description: Malformed command.}
+        '401': {description: Authentication failed.}
+        '403': {description: Session binding or access denied.}
+        '404': {description: Wallet unavailable. Outcome unknown for a submitted write.}
+        '409': {description: Conflicting transaction ID or incompatible round state.}
+        '422': {description: Unsupported command.}
+        '503': {description: Temporary failure. Preserve the ID and reconcile the outcome.}
+        default:
+          description: Errors can have an empty body. Treat an unexpected result as unknown.
 components:
+  securitySchemes:
+    Operator:
+      type: apiKey
+      in: header
+      name: X-Operator-ID
+      description: Configured operator code, signed with the request.
+    SignatureInput:
+      type: apiKey
+      in: header
+      name: Signature-Input
+      description: HTTP Message Signatures, label rgs, direction-specific tag and fresh nonce.
+    Signature:
+      type: apiKey
+      in: header
+      name: Signature
+      description: HMAC-SHA256 signature for label rgs. See the integration guide for component order.
+  parameters:
+    Digest:
+      name: Content-Digest
+      in: header
+      required: true
+      description: SHA-256 digest of the exact UTF-8 JSON body as a structured field.
+      schema: {type: string, pattern: '^sha-256=:[A-Za-z0-9+/]{43}=:$'}
   schemas:
+    Identifier:
+      description: Opaque, case-sensitive value. Enforce the limit of 256 UTF-8 bytes before sending.
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '^[^\u0000\uFFFD]+$'
+    Code:
+      type: string
+      pattern: '^[a-z][a-z0-9-]{1,39}$'
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+    RoundID:
+      description: Positive signed 64-bit integer encoded as a canonical string, up to 9223372036854775807.
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+      not:
+        pattern: '^(9[3-9][0-9]{17}|92[3-9][0-9]{16}|922[4-9][0-9]{15}|9223[4-9][0-9]{14}|92233[8-9][0-9]{13}|922337[3-9][0-9]{12}|9223372[1-9][0-9]{11}|92233720[4-9][0-9]{10}|922337203[7-9][0-9]{9}|92233720369[0-9]{8}|92233720368[6-9][0-9]{7}|922337203685[5-9][0-9]{6}|9223372036854[8-9][0-9]{5}|92233720368547[8-9][0-9]{4}|922337203685477[6-9][0-9]{3}|92233720368547759[0-9]{2}|92233720368547758[1-9][0-9]{1}|922337203685477580[8-9])$'
+    Money:
+      description: Nonnegative decimal in the game currency. The inclusive maximum is 9007199254.74.
+      type: string
+      pattern: '^(0|[1-9][0-9]{0,9})\.[0-9]{2}$'
+      not:
+        pattern: '^(9[1-9][0-9]{8}|90[1-9][0-9]{7}|900[89][0-9]{6}|9007[2-9][0-9]{5}|9007199[3-9][0-9]{2}|90071992[6-9][0-9]|900719925[5-9])\.|^9007199254\.(7[5-9]|[89][0-9])$'
+    Amount:
+      allOf:
+        - {$ref: '#/components/schemas/Money'}
+        - not: {const: '0.00'}
     BalanceRequest:
       type: object
-      required:
-        - action
-        - player_id
-        - currency
+      additionalProperties: false
+      required: [action, player_id, session_id, game_id, currency]
       properties:
-        action:
-          type: string
-          enum:
-            - balance
-        player_id:
-          type: string
-          description: Internal user identifier within the platform.
-        currency:
-          type: string
-          description: Three-letter ISO currency code used by the game session.
-        session_id:
-          type: string
-          description: Optional game session identifier; if omitted the latest active session is used.
+        action: {type: string, const: balance}
+        player_id: {$ref: '#/components/schemas/Identifier'}
+        session_id: {$ref: '#/components/schemas/Identifier'}
+        game_id: {$ref: '#/components/schemas/Code'}
+        currency: {$ref: '#/components/schemas/Currency'}
     BetRequest:
       type: object
-      required:
-        - action
-        - player_id
-        - amount
-        - currency
-        - game_id
-        - transaction_id
-        - session_id
-        - type
+      additionalProperties: false
+      required: [action, player_id, session_id, game_id, currency, type, transaction_id, round_id, amount]
       properties:
-        action:
-          type: string
-          enum:
-            - bet
-        player_id:
-          type: string
-        amount:
-          type: number
-          format: float
-          minimum: 0
-          description: Bet amount in the platform currency.
-        currency:
-          type: string
-        game_id:
-          type: string
-          description: Unique game identifier provided by the game provider.
-        transaction_id:
-          type: string
-          description: Idempotent identifier supplied by the game provider for the bet.
-        session_id:
-          type: string
-          description: Active game session identifier established by the platform.
-        type:
-          type: string
-          description: Kind of stake being placed in this transaction.
-          enum:
-            - bet
-            - tip
-            - freespin
-        round_id:
-          type: string
-          description: Optional game round identifier.
-        finished:
-          type: boolean
-          description: Set to true when this bet is the final transaction for the current round.
+        action: {type: string, const: bet}
+        player_id: {$ref: '#/components/schemas/Identifier'}
+        session_id: {$ref: '#/components/schemas/Identifier'}
+        game_id: {$ref: '#/components/schemas/Code'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        type: {type: string, const: bet}
+        transaction_id: {$ref: '#/components/schemas/Identifier'}
+        round_id: {$ref: '#/components/schemas/RoundID'}
+        amount: {$ref: '#/components/schemas/Amount'}
     WinRequest:
       type: object
-      required:
-        - action
-        - player_id
-        - amount
-        - currency
-        - game_id
-        - transaction_id
-        - session_id
-        - type
+      additionalProperties: false
+      required: [action, player_id, session_id, game_id, currency, type, transaction_id, round_id, amount, bet_transaction_id]
       properties:
-        action:
-          type: string
-          enum:
-            - win
-        player_id:
-          type: string
-        amount:
-          type: number
-          format: float
-          minimum: 0
-          description: Win amount to be credited to the player wallet.
-        currency:
-          type: string
-        game_id:
-          type: string
-        transaction_id:
-          type: string
-          description: Idempotent identifier supplied by the game provider for the win.
-        session_id:
-          type: string
-        type:
-          type: string
-          description: Nature of the payout being credited.
-          enum:
-            - win
-            - jackpot
-            - freespin
-            - tournament
-            - prize
-        round_id:
-          type: string
-          description: Optional game round identifier tied to this payout.
-        finished:
-          type: boolean
-          description: Set to true when this payout closes the current round.
+        action: {type: string, const: win}
+        player_id: {$ref: '#/components/schemas/Identifier'}
+        session_id: {$ref: '#/components/schemas/Identifier'}
+        game_id: {$ref: '#/components/schemas/Code'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        type: {type: string, const: win}
+        transaction_id: {$ref: '#/components/schemas/Identifier'}
+        round_id: {$ref: '#/components/schemas/RoundID'}
+        amount: {$ref: '#/components/schemas/Amount'}
+        bet_transaction_id:
+          $ref: '#/components/schemas/Identifier'
+          description: ID of the applied bet in this round. Must differ from the current transaction_id.
     RefundRequest:
       type: object
-      required:
-        - action
-        - player_id
-        - amount
-        - currency
-        - game_id
-        - transaction_id
-        - session_id
-        - type
-        - bet_transaction_id
+      additionalProperties: false
+      required: [action, player_id, session_id, game_id, currency, type, transaction_id, round_id, amount, bet_transaction_id]
       properties:
-        action:
-          type: string
-          enum:
-            - refund
-        player_id:
-          type: string
-        amount:
-          type: number
-          format: float
-          minimum: 0
-          description: Amount to return to the player wallet.
-        currency:
-          type: string
-        game_id:
-          type: string
-        transaction_id:
-          type: string
-          description: Idempotent identifier supplied by the game provider for the refund operation.
-        session_id:
-          type: string
-        type:
-          type: string
-          description: Kind of stake being corrected by this refund.
-          enum:
-            - bet
-            - tip
-            - freespin
+        action: {type: string, const: refund}
+        player_id: {$ref: '#/components/schemas/Identifier'}
+        session_id: {$ref: '#/components/schemas/Identifier'}
+        game_id: {$ref: '#/components/schemas/Code'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        type: {type: string, const: bet}
+        transaction_id: {$ref: '#/components/schemas/Identifier'}
+        round_id: {$ref: '#/components/schemas/RoundID'}
+        amount: {$ref: '#/components/schemas/Amount'}
         bet_transaction_id:
-          type: string
-          description: Original bet transaction identifier to refund.
-        finished:
-          type: boolean
-          description: Set to true when this refund finalises the current round.
+          $ref: '#/components/schemas/Identifier'
+          description: ID of the applied bet in this round. Must differ from the current transaction_id.
     BalanceResponse:
       type: object
-      required:
-        - balance
+      additionalProperties: false
+      required: [currency, balance]
       properties:
-        balance:
-          type: number
-          format: float
-          description: Player balance converted to the game currency.
-    TransactionResponse:
+        currency: {$ref: '#/components/schemas/Currency'}
+        balance: {$ref: '#/components/schemas/Money'}
+    AppliedResponse:
       type: object
-      required:
-        - balance
-        - transaction_id
+      additionalProperties: false
+      required: [transaction_id, operator_transaction_id, status, balance, currency]
       properties:
-        balance:
-          type: number
-          format: double
-          description: Player's balance after the transaction.
         transaction_id:
-          type: string
-          description: Unique refund transaction ID on the integrator side.
-    ErrorResponse:
+          $ref: '#/components/schemas/Identifier'
+          description: Echo the RGS command ID exactly.
+        operator_transaction_id:
+          $ref: '#/components/schemas/Identifier'
+          description: Durable reference assigned by the casino.
+        status: {type: string, const: applied}
+        balance: {$ref: '#/components/schemas/Money'}
+        currency: {$ref: '#/components/schemas/Currency'}
+    RejectedResponse:
       type: object
-      required:
-        - error
-        - message
+      additionalProperties: false
+      required: [transaction_id, status, reason]
       properties:
-        error:
-          type: string
-          description: Machine-friendly error code.
-        message:
-          type: string
-          description: Human-readable explanation of the error.
-        status:
-          type: integer
-          description: HTTP status code returned by the platform.
+        transaction_id: {$ref: '#/components/schemas/Identifier'}
+        status: {type: string, const: rejected}
+        reason:
+          $ref: '#/components/schemas/Identifier'
+          examples: [INSUFFICIENT_FUNDS, SESSION_CLOSED, STAKE_TOO_SMALL]

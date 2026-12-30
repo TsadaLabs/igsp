@@ -1,342 +1,477 @@
 openapi: 3.1.0
 info:
-  title: iGSP Reference API
-  version: 1.0.0
+  title: iGSP — Provider API
+  version: 2.0.0-draft.1
+  license: {name: MIT}
   description: |
-    iGaming Standard Protocol — Reference API for providers.
+    The casino calls the remote game server (RGS). The document version is independent of the deployed /igsp/v1 path.
+    Select igsp-tsada-v1 explicitly. Sign every request over TLS as specified
+    in the integration guide. Never retry a command on a different profile.
+  x-wire-profile: igsp-tsada-v1
+externalDocs:
+  description: Signing, retries, reconciliation and migration
+  url: https://ivial98.github.io/igsp/integration-guide.html
 servers:
-  - url: https://api.provider.com/igsp/v1
+  - url: https://provider.example.invalid
+security:
+  - Operator: []
+    SignatureInput: []
+    Signature: []
 paths:
-  /games:
+  /igsp/v1/providers:
     get:
-      summary: Games
+      operationId: listProviders
+      summary: List studios available to the operator
       description: |
-        Retrieving games list.
+        A full snapshot contains active records. With updated_after, include changes
+        through meta.as_of and inactive records for removals. Preserve the filter and
+        limit while following cursor.next. Publish a snapshot only after its last page.
       parameters:
-        - name: cursor
-          in: query
-          required: false
-          description: Cursor token returned in the previous response.
-          schema:
-            type: string
-        - name: limit
-          in: query
-          required: false
-          description: Maximum number of records to return in this page.
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-        - name: updated_after
-          in: query
-          required: false
-          description: Return only games updated strictly after this UTC timestamp.
-          schema:
-            type: string
-            format: date-time
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/After'}
+        - {$ref: '#/components/parameters/Cursor'}
       responses:
         '200':
-          description: List of games
+          description: One page of an operator-specific snapshot.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        id:
-                          type: string
-                          format: uuid
-                          description: Game ID that will be used in session creation
-                          example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
-                        provider_id:
-                          type: string
-                          format: uuid
-                          description: Provider ID
-                          example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
-                        name:
-                          type: string
-                          description: Game name
-                          example: "Jaws Munch"
-                        rtp:
-                          type: number
-                          format: float
-                          description: Return to Player percentage
-                          example: 0.95
-                        status:
-                          type: string
-                          enum:
-                            - active
-                            - inactive
-                            - pending
-                            - deprecated
-                          description: Game status
-                          example: "active"
-                        updated_at:
-                          type: string
-                          format: date-time
-                          description: Last update timestamp
-                          example: "2025-10-02T08:18:25.000000Z"
-                        categories:
-                          type: array
-                          description: Game categories
-                          items:
-                            type: string
-                          example:
-                            - "slots"
-                            - "table games"
-                            - "live games"
-                  cursor:
-                    type: object
-                    description: Cursor pagination details
-                    properties:
-                      next:
-                        type: string
-                        nullable: true
-                        description: Use this token to fetch the next page.
-                        example: "eyJvZmZzZXQiOiAiMTMzMzkifQ=="
-                      previous:
-                        type: string
-                        nullable: true
-                        description: Use this token to fetch the previous page.
-                        example: null
-                  meta:
-                    type: object
-                    description: Pagination metadata
-                    properties:
-                      limit:
-                        type: integer
-                        description: Number of records requested per page.
-                        example: 50
-                      returned:
-                        type: integer
-                        description: Number of records returned in this response.
-                        example: 50
-                      has_more:
-                        type: boolean
-                        description: Indicates whether another page can be fetched with the `next` cursor.
-                        example: true
-  /sessions:
+              schema: {$ref: '#/components/schemas/ProviderPage'}
+              example:
+                data:
+                  - id: moon-studio
+                    name: Moon Studio
+                    status: active
+                    updated_at: '2026-12-01T08:00:00Z'
+                    currencies: [EUR]
+                cursor: {next: null}
+                meta: {as_of: '2026-12-01T08:30:00Z', returned: 1, limit: 50, has_more: false}
+        '410':
+          description: Cursor expired or mismatched. Restart from the last committed watermark or a full snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: CURSOR_EXPIRED, message: Gone, status: 410}
+        default: {$ref: '#/components/responses/Failure'}
+  /igsp/v1/games:
+    get:
+      operationId: listGames
+      summary: Read the game catalog
+      description: |
+        A full snapshot contains active records. With updated_after, include changes
+        through meta.as_of and inactive records for removals. Preserve the filter and
+        limit while following cursor.next. Publish a snapshot only after its last page.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/After'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: One page of an operator-specific snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GamePage'}
+              example:
+                data:
+                  - id: orbit-spin
+                    name: Orbit Spin
+                    status: active
+                    updated_at: '2026-12-01T08:00:00Z'
+                    currencies: [EUR]
+                    provider_id: moon-studio
+                    thumbnail: https://player.example.invalid/orbit.webp
+                    images:
+                      portrait: https://player.example.invalid/orbit-portrait.webp
+                      square: https://player.example.invalid/orbit-square.webp
+                      landscape: https://player.example.invalid/orbit-wide.webp
+                    restricted_countries: [US]
+                    categories: [slots]
+                    devices: [desktop, mobile, tablet]
+                    languages: [en, de]
+                    release_date: '2026-11-25'
+                    rtp: '0.96000000'
+                    has_demo: true
+                    has_bonus_buy: false
+                    has_freespins: true
+                    has_jackpot: false
+                    volatility: medium
+                    max_win_multiplier: 1200
+                    tags: [space]
+                cursor: {next: null}
+                meta: {as_of: '2026-12-01T08:30:00Z', returned: 1, limit: 50, has_more: false}
+        '410':
+          description: Cursor expired or mismatched. Restart from the last committed watermark or a full snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {error: CURSOR_EXPIRED, message: Gone, status: 410}
+        default: {$ref: '#/components/responses/Failure'}
+  /igsp/v1/sessions:
     post:
-      summary: Create a new gaming session
+      operationId: createSession
+      summary: Request one launch for demo play or a session with a wallet
+      description: |
+        Scope Idempotency-Key to the operator and launch intent. Repeating identical
+        input returns the same code without extending its validity or resetting redemption.
+        A new intentional launch needs a fresh key.
+      parameters:
+        - {$ref: '#/components/parameters/Digest'}
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: {$ref: '#/components/schemas/Identifier'}
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required:
-                - game_id
-                - player_id
-                - player_name
-                - currency
-                - session_id
-                - balance
-              properties:
-                game_id:
-                  type: uuid
-                  description: Game I provided in the `/games` response.
-                  example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
-                player_id:
-                  type: string
-                  description: Unique player identifier on the platform side.
-                  example: "player-912"
-                player_name:
-                  type: string
-                  description: Player nickname that may be displayed within the game.
-                  example: "LuckyFox"
-                currency:
-                  type: string
-                  description: ISO-4217 currency code to be used for the session.
-                  example: "EUR"
-                session_id:
-                  type: string
-                  description: Usually a unique session identifier on the platform side.
-                  example: "sess-20250101-0001"
-                device:
-                  type: string
-                  description: Type of device used to launch the game.
-                  enum:
-                    - desktop
-                    - mobile
-                  default: mobile
-                  example: "desktop"
-                return_url:
-                  type: string
-                  description: URL to redirect the player to after the game ends.
-                  format: uri
-                  example: "https://casino.example.com/lobby"
-                language:
-                  type: string
-                  description: Player language (ISO-639-1 code recommended).
-                  example: "en"
-                balance:
-                  type: number
-                  format: float
-                  description: Player balance in the currency specified in the request.
-                  example: 100.00
-                is_demo:
-                  type: boolean
-                  description: Indicates whether the session is a demo session.
-                  example: false
+              oneOf:
+                - {$ref: '#/components/schemas/DemoSession'}
+                - {$ref: '#/components/schemas/WalletSession'}
+            examples:
+              demo:
+                value: {is_demo: true, game_id: orbit-spin, currency: EUR, device: mobile, language: en, lobby_url: 'https://platform.example.invalid/lobby'}
+              wallet:
+                value: {is_demo: false, player_id: player-7, session_id: session-8, game_id: orbit-spin, currency: EUR, country: DE, device: desktop, language: de, lobby_url: 'https://platform.example.invalid/lobby'}
       responses:
         '201':
-          description: Session created
+          description: The player can redeem the URL once. Keep it out of logs, analytics and caches.
+          headers:
+            Cache-Control: {schema: {type: string, const: no-store}}
+            Referrer-Policy: {schema: {type: string, const: no-referrer}}
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  url:
-                    type: string
-                    format: uri
-                    description: Launch URL that should be opened by the platform to start the game.
-                    example: "https://games.provider.com/session/launch/abc123"
-  /providers:
+              schema: {$ref: '#/components/schemas/Launch'}
+              example:
+                session_ref: launch-12
+                url: https://provider.example.invalid/launch/illustration
+                expires_in: 60
+                presentation: redirect
+        '409':
+          description: Previously used launch key with different parameters.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {status: 409, error: IDEMPOTENCY_CONFLICT, message: Conflict}
+        default: {$ref: '#/components/responses/Failure'}
+  /igsp/v1/rounds/{round_id}:
     get:
-      summary: Providers
-      description: List all available game providers
+      operationId: getRound
+      summary: Reconcile one wallet round belonging to this operator
+      description: |
+        A loss requires CLOSED and exactly one matching applied bet.
+        Never post money based on a history response. A replay link may be
+        issued only once the result can be disclosed.
       parameters:
-        - name: cursor
-          in: query
-          required: false
-          description: Cursor token returned in the previous response.
-          schema:
-            type: string
-        - name: limit
-          in: query
-          required: false
-          description: Maximum number of records to return in this page.
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-        - name: updated_after
-          in: query
-          required: false
-          description: Return only providers updated strictly after this UTC timestamp.
-          schema:
-            type: string
-            format: date-time
+        - name: round_id
+          in: path
+          required: true
+          schema: {$ref: '#/components/schemas/RoundID'}
       responses:
         '200':
-          description: List of providers
+          description: Round status and journal entries at the time of the read.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Provider'
-                  cursor:
-                    type: object
-                    description: Cursor pagination details
-                    properties:
-                      next:
-                        type: string
-                        nullable: true
-                        description: Use this token to fetch the next page.
-                        example: "eyJvZmZzZXQiOiAiNDMifQ=="
-                      previous:
-                        type: string
-                        nullable: true
-                        description: Use this token to fetch the previous page.
-                        example: null
-                  meta:
-                    type: object
-                    description: Pagination metadata
-                    properties:
-                      limit:
-                        type: integer
-                        description: Number of records requested per page.
-                        example: 50
-                      returned:
-                        type: integer
-                        description: Number of records returned in this response.
-                        example: 20
-                      has_more:
-                        type: boolean
-                        description: Indicates whether another page can be fetched with the `next` cursor.
-                        example: true
+              schema: {$ref: '#/components/schemas/Round'}
+              example:
+                round_id: '42'
+                status: CLOSED
+                transactions:
+                  - action: bet
+                    transaction_id: stake-9
+                    operator_transaction_id: ledger-81
+                    round_id: '42'
+                    status: applied
+                    currency: EUR
+                    amount: '1.25'
+                    created_at: '2026-12-01T09:00:00Z'
+        '404': {description: No visible wallet round. Leave reconciliation pending.}
+        default: {$ref: '#/components/responses/Failure'}
 components:
+  securitySchemes:
+    Operator:
+      type: apiKey
+      in: header
+      name: X-Operator-ID
+      description: Configured operator code, signed with the request.
+    SignatureInput:
+      type: apiKey
+      in: header
+      name: Signature-Input
+      description: HTTP Message Signatures, label rgs, direction-specific tag and fresh nonce.
+    Signature:
+      type: apiKey
+      in: header
+      name: Signature
+      description: HMAC-SHA256 signature for label rgs. See the integration guide for component order.
+  parameters:
+    Digest:
+      name: Content-Digest
+      in: header
+      required: true
+      description: SHA-256 digest of the exact UTF-8 JSON body as a structured field.
+      schema: {type: string, pattern: '^sha-256=:[A-Za-z0-9+/]{43}=:$'}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    After:
+      name: updated_after
+      in: query
+      description: Exclusive lower bound from the last successful snapshot for this resource.
+      schema: {type: string, format: date-time}
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque continuation from the previous page for this operator and resource.
+      schema: {type: string, minLength: 1, maxLength: 512}
+  responses:
+    Failure:
+      description: |
+        Malformed request (400), invalid signature (401), access denied (403),
+        unknown resource (404) or temporary failure (503). An upstream rejection
+        can have an empty body. Inspect the HTTP status first.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
   schemas:
+    Identifier:
+      description: Opaque, case-sensitive value. Enforce the limit of 256 UTF-8 bytes before sending.
+      type: string
+      minLength: 1
+      maxLength: 256
+      pattern: '^[^\u0000\uFFFD]+$'
+    Code:
+      type: string
+      pattern: '^[a-z][a-z0-9-]{1,39}$'
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+    RoundID:
+      description: Positive signed 64-bit integer encoded as a canonical string, up to 9223372036854775807.
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+      not:
+        pattern: '^(9[3-9][0-9]{17}|92[3-9][0-9]{16}|922[4-9][0-9]{15}|9223[4-9][0-9]{14}|92233[8-9][0-9]{13}|922337[3-9][0-9]{12}|9223372[1-9][0-9]{11}|92233720[4-9][0-9]{10}|922337203[7-9][0-9]{9}|92233720369[0-9]{8}|92233720368[6-9][0-9]{7}|922337203685[5-9][0-9]{6}|9223372036854[8-9][0-9]{5}|92233720368547[8-9][0-9]{4}|922337203685477[6-9][0-9]{3}|92233720368547759[0-9]{2}|92233720368547758[1-9][0-9]{1}|922337203685477580[8-9])$'
+    Money:
+      description: Nonnegative decimal in the game currency. The inclusive maximum is 9007199254.74.
+      type: string
+      pattern: '^(0|[1-9][0-9]{0,9})\.[0-9]{2}$'
+      not:
+        pattern: '^(9[1-9][0-9]{8}|90[1-9][0-9]{7}|900[89][0-9]{6}|9007[2-9][0-9]{5}|9007199[3-9][0-9]{2}|90071992[6-9][0-9]|900719925[5-9])\.|^9007199254\.(7[5-9]|[89][0-9])$'
+    Amount:
+      allOf:
+        - {$ref: '#/components/schemas/Money'}
+        - not: {const: '0.00'}
+    Error:
+      type: object
+      required: [error, message]
+      additionalProperties: false
+      properties:
+        error: {type: string, pattern: '^[A-Z][A-Z0-9_]*$'}
+        message: {type: string, minLength: 1}
+        status: {type: integer, minimum: 400, maximum: 599}
+    Country:
+      type: string
+      pattern: '^[A-Z]{2}$'
+    Language:
+      type: string
+      minLength: 1
+      maxLength: 16
+      description: Language tag up to 16 UTF-8 bytes.
+    Device:
+      type: string
+      enum: [desktop, mobile, tablet]
+      description: The RGS can advertise tablet. Tsada Casino currently submits desktop or mobile.
+    Asset:
+      description: HTTPS from the configured player or API origin, up to 2048 bytes.
+      type: string
+      format: uri
+      pattern: '^https://'
+      maxLength: 2048
+    Name:
+      type: string
+      pattern: '\S'
+      maxLength: 255
+      description: Display name limited to 255 UTF-8 bytes.
+    Status:
+      type: string
+      enum: [active, inactive, pending, deprecated]
+      description: Only active records can be launched.
+    Currencies:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: {$ref: '#/components/schemas/Currency'}
     Provider:
       type: object
-      required:
-        - id
-        - name
-        - currencies
+      required: [id, name, currencies, status, updated_at]
       properties:
-        id:
-          type: string
-          format: uuid
-          description: Unique identifier for the provider
-          example: "550e8400-e29b-41d4-a716-446655440000"
-        name:
-          type: string
-          description: Provider name
-          example: "NetEnt"
-        currencies:
+        id: {$ref: '#/components/schemas/Code'}
+        name: {$ref: '#/components/schemas/Name'}
+        currencies: {$ref: '#/components/schemas/Currencies'}
+        status: {$ref: '#/components/schemas/Status'}
+        updated_at: {type: string, format: date-time}
+    Game:
+      type: object
+      additionalProperties: false
+      required: [id, provider_id, name, status, updated_at, categories, devices, currencies, restricted_countries, thumbnail, has_demo]
+      properties:
+        id: {$ref: '#/components/schemas/Code'}
+        provider_id: {$ref: '#/components/schemas/Code'}
+        name: {$ref: '#/components/schemas/Name'}
+        status: {$ref: '#/components/schemas/Status'}
+        updated_at: {type: string, format: date-time}
+        categories:
           type: array
-          description: List of supported currencies
-          items:
-            type: string
-          example:
-            - "USD"
-            - "EUR"
-            - "GBP"
-            - "CAD"
+          minItems: 1
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Code'}
+        devices:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Device'}
+        currencies: {$ref: '#/components/schemas/Currencies'}
         restricted_countries:
           type: array
-          description: List of restricted countries where this provider is not available
-          items:
-            type: string
-          example:
-            - "US"
-            - "CN"
-            - "RU"
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/Country'}
+        thumbnail: {$ref: '#/components/schemas/Asset'}
         images:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            portrait: {$ref: '#/components/schemas/Asset'}
+            landscape: {$ref: '#/components/schemas/Asset'}
+            square: {$ref: '#/components/schemas/Asset'}
+        languages:
           type: array
-          description: List of provider images
-          items:
-            type: object
-            properties:
-              name:
-                type: string
-                description: Image filename
-                example: "netent-logo.png"
-              url:
-                type: string
-                description: Full image URL
-                example: "https://static.igsp.dev/providers/netent-logo.png"
-              type:
-                type: string
-                description: Image type
-                example: "logo"
-          example:
-            - name: "netent-logo.png"
-              url: "https://static.igsp.dev/providers/netent-logo.png"
-              type: "logo"
-        min_age:
-          type: integer
-          description: Minimum age required to access this provider's games
-          example: 18
-        min_kyc_level:
+          uniqueItems: true
+          minItems: 1
+          maxItems: 64
+          items: {$ref: '#/components/schemas/Language'}
+        has_demo: {type: boolean}
+        release_date: {type: string, format: date}
+        rtp:
+          description: Return ratio with eight decimal places. Omit when playable modes differ.
           type: string
-          description: Minimum KYC (Know Your Customer) level required to access this provider's games
-          enum:
-            - "anonymous"
-            - "registered"
-            - "basic"
-            - "verified"
-            - "enhanced"
-            - "source_of_funds"
-            - "restricted"
-          example: "basic"
+          pattern: '^(0|[1-9][0-9]*)\.[0-9]{8}$'
+        volatility: {type: string, enum: [low, medium, high, very_high]}
+        max_win_multiplier: {type: number, exclusiveMinimum: 0}
+        has_bonus_buy: {type: boolean}
+        has_freespins: {type: boolean}
+        has_jackpot: {type: boolean}
+        tags:
+          type: array
+          minItems: 1
+          maxItems: 32
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 48}
+    Cursor:
+      type: object
+      required: [next]
+      properties:
+        next: {type: [string, 'null'], minLength: 1, maxLength: 512}
+    Meta:
+      type: object
+      required: [as_of, returned, limit, has_more]
+      properties:
+        as_of: {type: string, format: date-time}
+        returned: {type: integer, minimum: 0, maximum: 200}
+        limit: {type: integer, minimum: 1, maximum: 200}
+        has_more: {type: boolean}
+    ProviderPage:
+      type: object
+      required: [data, meta, cursor]
+      properties:
+        data:
+          type: array
+          maxItems: 200
+          items: {$ref: '#/components/schemas/Provider'}
+        meta: {$ref: '#/components/schemas/Meta'}
+        cursor: {$ref: '#/components/schemas/Cursor'}
+    GamePage:
+      type: object
+      required: [data, meta, cursor]
+      properties:
+        data:
+          type: array
+          maxItems: 200
+          items: {$ref: '#/components/schemas/Game'}
+        meta: {$ref: '#/components/schemas/Meta'}
+        cursor: {$ref: '#/components/schemas/Cursor'}
+    LobbyURL:
+      type: string
+      format: uri
+      pattern: '^https://'
+      maxLength: 2048
+      description: Exact URL registered with the operator for return navigation.
+    DemoSession:
+      type: object
+      additionalProperties: false
+      required: [is_demo, game_id, currency, device, language]
+      properties:
+        is_demo: {type: boolean, const: true}
+        game_id: {$ref: '#/components/schemas/Code'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        device: {$ref: '#/components/schemas/Device'}
+        language: {$ref: '#/components/schemas/Language'}
+        lobby_url: {$ref: '#/components/schemas/LobbyURL'}
+    WalletSession:
+      type: object
+      additionalProperties: false
+      required: [is_demo, game_id, currency, device, language, country, player_id, session_id]
+      properties:
+        is_demo: {type: boolean, const: false}
+        game_id: {$ref: '#/components/schemas/Code'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        device: {$ref: '#/components/schemas/Device'}
+        language: {$ref: '#/components/schemas/Language'}
+        lobby_url: {$ref: '#/components/schemas/LobbyURL'}
+        country: {$ref: '#/components/schemas/Country'}
+        player_id: {$ref: '#/components/schemas/Identifier'}
+        session_id: {$ref: '#/components/schemas/Identifier'}
+    Launch:
+      type: object
+      required: [session_ref, url, expires_in, presentation]
+      additionalProperties: false
+      properties:
+        session_ref: {$ref: '#/components/schemas/Identifier'}
+        url:
+          type: string
+          format: uri
+          pattern: '^https://[^/?#@]+/launch/[A-Za-z0-9_-]+$'
+          description: Verify the origin against the configured RGS API before opening.
+        expires_in:
+          type: integer
+          minimum: 1
+          maximum: 60
+          description: Original launch lifetime in seconds. A retry does not restart the clock.
+        presentation: {type: string, enum: [redirect, iframe]}
+    Round:
+      type: object
+      additionalProperties: false
+      required: [round_id, status, transactions]
+      properties:
+        round_id: {$ref: '#/components/schemas/RoundID'}
+        status:
+          type: string
+          enum: [BET_PENDING, OPEN, WIN_PENDING, REFUND_PENDING, HELD, REJECTED, CLOSED, REFUNDED]
+        transactions:
+          type: array
+          items: {$ref: '#/components/schemas/Transaction'}
+        replay_url: {type: string, format: uri, pattern: '^https://'}
+    Transaction:
+      type: object
+      additionalProperties: false
+      required: [round_id, transaction_id, action, amount, currency, status, created_at]
+      properties:
+        round_id: {$ref: '#/components/schemas/RoundID'}
+        transaction_id: {$ref: '#/components/schemas/Identifier'}
+        operator_transaction_id: {$ref: '#/components/schemas/Identifier'}
+        action: {type: string, enum: [bet, win, refund]}
+        amount: {$ref: '#/components/schemas/Amount'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        status: {type: string, enum: [pending, unknown, applied, rejected]}
+        created_at: {type: string, format: date-time}

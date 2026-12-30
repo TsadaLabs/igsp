@@ -3,47 +3,31 @@ title: iGSP — iGaming Standard Protocol
 nav_order: 1
 ---
 
-# 🎮 iGSP — *iGaming Standard Protocol*
+# iGSP — iGaming Standard Protocol
 
-> **A universal open protocol connecting game providers and casino platforms.**
+**2.0.0-draft.1** · [Integration guide]({{ "/integration-guide.html" | relative_url }}) · [Migration and changelog]({{ "/changelog.html" | relative_url }})
 
-In the iGaming industry, **game providers** are interested in being available across as many casino platforms as possible, while **casino platforms** aim to offer their players a wide variety of games to build a unique mix that matches their audience.  
+iGSP is an open protocol for connecting a casino platform to a remote game server (RGS). The casino owns the wallet. The RGS runs the game and records the round. Each side can retry a command after a lost response without repeating the financial effect.
 
-However, differences in API structures and approaches between platforms and providers make each integration unique and often complex. One side is usually forced to develop a custom integration layer to handle authentication, sessions, bets, and reporting.  
+This draft documents the exchange implemented by [Tsada Casino](https://github.com/TsadaLabs/casino), an open-source casino platform, and [Tsada RGS](https://github.com/TsadaLabs/rgs), an open-source remote game server for slots and instant games. Their reference integration uses a sandbox wallet.
 
-Building and testing these layers consumes time and developer resources — increasing the cost and duration of integrations.
+## Choose your side
 
-The **iGSP standard** aims to solve this by defining a common API structure for both **game providers** and **casino platforms**. By implementing this protocol, both sides expand their partnership potential — and the technical integration process is reduced to a simple exchange of API keys.
+| If you build | Implement | Call |
+| --- | --- | --- |
+| A casino platform | [Wallet API]({{ "/platforms.html" | relative_url }}) | Catalog, launch and round history |
+| A game provider | [Provider API]({{ "/providers.html" | relative_url }}) | Balance, bet, win and refund |
 
----
+Download the standalone OpenAPI 3.1 contracts for the [platform]({{ "/spec/igsp-platforms.yaml" | relative_url }}) and [provider]({{ "/spec/igsp-providers.yaml" | relative_url }}).
 
-## ✨ Key Principles
+## Follow one round
 
-- **Open & neutral** — free to implement, modify, and extend.
-- **Secure & auditable** — HMAC signatures, idempotency, and trace IDs.
-- **Regulation-ready** — supports jurisdictional and KYC constraints.
+1. The casino imports studios and games, checks availability and requests a one-time launch.
+2. The RGS uses the casino wallet for a stake. An accepted stake has an RGS transaction ID and a casino ledger reference.
+3. The RGS sends a win or a full refund when applicable. For a loss, the casino verifies the closed round against its original stake.
 
----
+## Version compatibility
 
-## 📚 Repository Structure
+Select **`igsp-tsada-v1`** on both sides. The HTTP prefix stays **`/igsp/v1`**. The document's major version marks breaking changes from the original 1.0 draft. There is no automatic version negotiation. [Existing 1.0 integrations]({{ "/changelog.html" | relative_url }}#archive) can pin their original files.
 
-| Path | Description |
-|------|--------------|
-| `/spec/igsp-platforms.yaml` | API for casino platforms |
-| `/spec/igsp-providers.yaml` | API for game providers |
-| `/changelog.md` | Version history and backward-compatibility notes |
-
----
-
-## 🧭 API Documentation
-
-| API | Description | Link |
-|-----|--------------|------|
-| Platforms API | Endpoints for casino platforms | [View Platforms API →]({{ "/platforms.html" | relative_url }}) |
-| Providers API | Endpoints for game providers | [View Providers API →]({{ "/providers.html" | relative_url }}) |
-
----
-
-## 🧩 License
-
-Released under the **MIT License** — free for commercial and open-source use.
+[MIT license](https://github.com/ivial98/igsp/blob/main/LICENSE) · [Source and validation tests](https://github.com/ivial98/igsp)
